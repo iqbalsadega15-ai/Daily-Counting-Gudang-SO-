@@ -203,6 +203,9 @@ async function loadSesi() {
   S.sesi = ses[0] || null;
   S.snap = new Map(snap.map(r => [r.sku, r.qty_jubelio]));
   S.mut = new Map(mut.map(r => [r.sku, r]));
+  S.adaPO = mut.some(r => r.po_terima !== null && r.po_terima !== undefined);
+  S.adaAkhir = mut.some(r => r.akhir !== null && r.akhir !== undefined);
+  S.jubSrc = S.adaAkhir ? 'akhir' : S.snap.size ? 'snap' : '';
   S.base = new Map(base.filter(r => !r.tanggal || r.tanggal < id || r.sesi_id === id).map(r => [r.sku, r]));
   dirty();
 }
@@ -295,15 +298,15 @@ function computeRows() {
     const rv = S.review.get(p.sku);
     const b = S.base.get(p.sku), m = S.mut.get(p.sku);
     const awal = b && b.sesi_id !== S.sesiId ? b.qty : null;
-    const masuk = m?.masuk || 0, keluar = m?.keluar || 0;
+    const masuk = m?.masuk || 0, keluar = m?.keluar || 0, adaPO = S.adaPO, po = adaPO ? (m?.po_terima || 0) : masuk, retur = adaPO ? masuk - po : 0;
     const harus = awal === null ? null : awal + masuk - keluar;
-    const jub = S.snap.has(p.sku) ? S.snap.get(p.sku) : (S.snap.size ? 0 : null);
+    const jub = S.jubSrc === 'akhir' ? (m?.akhir ?? (S.snap.has(p.sku) ? S.snap.get(p.sku) : 0)) : S.jubSrc === 'snap' ? (S.snap.get(p.sku) ?? 0) : null;
     const sj = fisik === null || jub === null ? null : fisik - jub;
     const sh = fisik === null || harus === null ? null : fisik - harus;
     const minta = rv?.status === 'hitung_ulang' && (rv.ronde_minta || 2) > ronde;
     let st = 'belum';
     if (minta) st = 'ulang'; else if (fisik !== null) st = rv?.status === 'disetujui' ? 'ok' : (sj === null || Math.abs(sj) <= tol) ? 'cocok' : 'selisih';
-    return { p, hs, ronde, fisik, awal, masuk, keluar, harus, jub, sj, sh, rv, st, minta };
+    return { p, hs, ronde, fisik, awal, masuk, keluar, po, retur, harus, jub, sj, sh, rv, st, minta };
   });
 }
 const ST = { belum: ['Belum dihitung', ''], ulang: ['Hitung ulang', 'bad'], cocok: ['Cocok', 'ok'], selisih: ['Selisih', 'warn'], ok: ['Disetujui', 'ok'] };
@@ -359,14 +362,15 @@ function viewHari() {
      <div class="row" style="margin-top:12px"><button id="buka">Buka sesi ${tglID(S.sesiId)}</button></div>` : `<p>Sesi hari ini belum dibuka supervisor. Tunggu sampai dibuka, lalu mulai hitung.</p><button class="alt" id="rl">Cek lagi</button>`}</div>` : `
    <div class="kpis"><div class="kpi"><div class="l">SKU dihitung</div><div class="v">${fmt(done)} / ${fmt(tot)}</div></div>
     <div class="kpi ${per.some(x => x.sel) ? 'bad' : 'good'}"><div class="l">Perlu dicek</div><div class="v">${fmt(per.reduce((a, x) => a + x.sel, 0))}</div></div>
-    <div class="kpi"><div class="l">Snapshot Jubelio</div><div class="v">${S.snap.size ? fmt(S.snap.size) + ' SKU' : 'belum'}</div></div>
+    <div class="kpi"><div class="l">Stok sistem Jubelio</div><div class="v">${S.jubSrc === 'akhir' ? 'Qty Akhir' : S.jubSrc === 'snap' ? 'Stok lokasi' : 'belum'}</div></div>
     <div class="kpi"><div class="l">Mutasi kemarin</div><div class="v">${S.mut.size ? fmt(S.mut.size) + ' SKU' : 'belum'}</div></div></div>
    <div class="grid2">
     <div class="card"><h3 style="margin-top:0">Progres per brand</h3><div class="bars">${per.map(x => `<div class="b"><span>${x.b}</span><div class="bar"><i style="width:${x.tot ? x.done / x.tot * 100 : 0}%"></i></div><span class="n">${fmt(x.done)}/${fmt(x.tot)}</span></div>`).join('')}</div>
      <p class="note">${fin ? 'Sesi sudah dikunci: hasil fisik jadi SOH awal hitungan berikutnya.' : 'Hitungan tim tampil otomatis tiap 20 detik.'}</p></div>
     ${SUP() ? `<div class="card"><h3 style="margin-top:0">Data Jubelio (Excel)</h3>
-      <div class="drop" data-kind="snap" tabindex="0" role="button"><b>1. Stok per lokasi</b><br><span class="note">Export di jam cutoff, gudang WH-G. Pakai stok fisik/on hand, bukan stok tersedia.</span></div>
-      <div class="drop" data-kind="mut" tabindex="0" role="button" style="margin-top:8px"><b>2. Pergerakan Barang per Lokasi</b><br><span class="note">Tanggal kemarin s/d kemarin, lokasi WH-G → Export Excel. Untuk hitung "stok seharusnya".</span></div>
+      <div class="drop" data-kind="mut" tabindex="0" role="button"><b>1. Pergerakan Barang per Lokasi (wajib)</b> <span class="pill">${S.mut.size ? 'sudah' : 'belum'}</span><br><span class="note">Persediaan › Laporan › Pergerakan Barang Total per Lokasi, tanggal kemarin s/d kemarin, WH-G → Export Excel. Qty Akhir = stok sistem Jubelio (on hand), Masuk/Keluar = mutasi kemarin.</span></div>
+      <div class="drop" data-kind="po" tabindex="0" role="button" style="margin-top:8px"><b>2. Barang Masuk PO (qty diterima)</b> <span class="pill">${S.adaPO ? 'sudah' : 'opsional'}</span><br><span class="note">Untuk kolom INBOUND [PO] Jubelio. Sisa barang masuk otomatis jadi RETURN [GRN].</span></div>
+      <div class="drop" data-kind="snap" tabindex="0" role="button" style="margin-top:8px"><b>3. Stok per lokasi (cadangan)</b> <span class="pill">${S.snap.size ? 'sudah' : 'opsional'}</span><br><span class="note">Posisi Stok › Stok Lokasi › Export. Isinya stok TERSEDIA (sudah dikurangi pesanan), jadi hanya dipakai kalau file 1 tidak punya Qty Akhir.</span></div>
       <input type="file" id="fi" accept=".xlsx,.xls,.csv" hidden>
       ${fin ? `<div class="row" style="margin-top:12px;align-items:flex-end">${fmtPicker()}<button id="xl">Download laporan</button><button class="alt" id="xa">Adjustment</button></div>` : `<div class="row" style="margin-top:12px"><button class="mag" id="kunci">Kunci hasil hari ini</button></div>`}</div>` : ''}
    </div>
@@ -402,37 +406,80 @@ async function readFile(f, kind) {
     mapper(kind, best.aoa, best.hi, f.name);
   } catch (e) { console.error(e); toast('File tidak bisa dibaca: ' + e.message, true); }
 }
-function mapper(kind, aoa, hi, fname) {
+const prevDay = d => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() - 1); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+const BLN = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MEI: 5, MAY: 5, JUN: 6, JUL: 7, AGU: 8, AGS: 8, AUG: 8, SEP: 9, OKT: 10, OCT: 10, NOV: 11, NOP: 11, DES: 12, DEC: 12 };
+const billNo = v => +(String(v || '').match(/(\d+)\s*$/) || [0, 0])[1];
+function dkey(v) {
+  if (v === null || v === undefined || v === '') return '';
+  const ok = (y, m, d) => (y > 2000 && m >= 1 && m <= 12 && d >= 1 && d <= 31) ? `${y}-${pad(m)}-${pad(d)}` : '';
+  if (typeof v === 'number') { const d = XLSX.SSF.parse_date_code(v); return d ? ok(d.y, d.m, d.d) : ''; }
+  const s = String(v).trim().toUpperCase();
+  let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/); if (m) return ok(+m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/); if (m) return ok(+m[3] < 100 ? +m[3] + 2000 : +m[3], +m[2], +m[1]);
+  m = s.match(/^(\d{1,2})[\s\-]*([A-Z]{3})[A-Z]*[\s\-,]*(\d{4})/); if (m && BLN[m[2]]) return ok(+m[3], BLN[m[2]], +m[1]);
+  return '';
+}
+const KIND = {
+  snap: { t: 'Stok per lokasi (cadangan)', fields: G => [['m_sku', 'Kolom SKU', G(/^sku/i)], ['m_qty', 'Kolom stok gudang (mis. WH-G)', G(new RegExp('^' + String(ls.get('lok', 'WH-G')).replace(/[^A-Z0-9]/gi, '.') + '$', 'i')) === '' ? G(/on ?hand|fisik|stok total|total stok|stok akhir|qty akhir|^stok$|total|jumlah/i) : G(new RegExp('^' + String(ls.get('lok', 'WH-G')).replace(/[^A-Z0-9]/gi, '.') + '$', 'i'))], ['m_lok', 'Kolom lokasi (opsional)', G(/lokasi|gudang|location/i), 1]] },
+  mut: { t: 'Pergerakan Barang (kemarin)', fields: G => [['m_sku', 'Kolom SKU', G(/^sku/i)], ['m_in', 'Kolom qty masuk', G(/masuk|\bin\b/i)], ['m_out', 'Kolom qty keluar', G(/kelua|\bout\b/i)], ['m_akh', 'Kolom qty akhir (stok sistem Jubelio)', G(/akhir|ending|saldo/i), 1]] },
+  po: { t: 'Barang masuk PO (qty diterima)', fields: G => [['m_sku', 'Kolom SKU', G(/^sku/i)], ['m_qty', 'Kolom qty DITERIMA (bukan qty dipesan)', G(/diterima|terima|received|qty masuk/i)], ['m_bill', 'Kolom No Bill (bukti terima)', G(/bill|tagihan|penerimaan/i), 1], ['m_tgl', 'Kolom tanggal (cadangan, kalau tidak ada No Bill)', G(/tgl|tanggal|date/i), 1], ['m_lok', 'Kolom lokasi (opsional)', G(/lokasi|gudang|location/i), 1]] },
+};
+async function mapper(kind, aoa, hi, fname) {
+  let lastBill = '';
+  if (kind === 'po') { try { lastBill = (await api.all('dc_sesi')).filter(x => x.id < S.sesiId && x.bill_max).sort((a, b) => b.id.localeCompare(a.id))[0]?.bill_max || ''; } catch {} }
   const H = aoa[hi].map((c, i) => ({ i, t: String(c ?? `Kolom ${i + 1}`).replace(/\s+/g, ' ').trim() }));
-  const guess = re => (H.find(h => re.test(h.t)) || {}).i ?? '';
+  const G = re => (H.find(h => re.test(h.t)) || {}).i ?? '';
   const sel = (id, g, opt) => `<select id="${id}">${opt ? '<option value="">(tidak ada)</option>' : ''}${H.map(h => `<option value="${h.i}" ${h.i === g ? 'selected' : ''}>${esc(h.t)}</option>`).join('')}</select>`;
-  const fields = kind === 'snap'
-    ? [['m_sku', 'Kolom SKU', guess(/^sku/i)], ['m_qty', 'Kolom stok fisik / on hand', guess(/on ?hand|fisik|stok akhir|qty akhir|stok$|^stok|jumlah|qty/i)], ['m_lok', 'Kolom lokasi (opsional)', guess(/lokasi|gudang|location/i), 1]]
-    : [['m_sku', 'Kolom SKU', guess(/^sku/i)], ['m_in', 'Kolom qty masuk', guess(/masuk|in\b/i)], ['m_out', 'Kolom qty keluar', guess(/kelua|out\b/i)]];
-  openDlg(`<h3>${kind === 'snap' ? 'Snapshot stok Jubelio' : 'Mutasi kemarin'}</h3><p class="note">${esc(fname)} · ${fmt(aoa.length - hi - 1)} baris. Cek kolom yang dipakai:</p>
-   ${fields.map(([id, l, g, o]) => `<label class="f">${l}${sel(id, g, o)}</label>`).join('')}
-   ${kind === 'snap' ? '<label class="f">Isi lokasi yang dipakai (mis. WH-G)<input id="m_lv" value="' + esc(ls.get('lok', 'WH-G')) + '"></label><p class="note">Kalau file sudah khusus WH-G, kosongkan kolom lokasi.</p>' : ''}
+  const K = KIND[kind];
+  openDlg(`<h3>${K.t}</h3><p class="note">${esc(fname)} · ${fmt(aoa.length - hi - 1)} baris. Cek kolom yang dipakai:</p>
+   ${K.fields(G).map(([id, l, g, o]) => `<label class="f">${l}${sel(id, g, o)}</label>`).join('')}
+   ${kind === 'po' ? `<label class="f">Ambil bill SETELAH nomor (bill yang sudah dihitung di sesi sebelumnya)<input id="m_bv" value="${esc(lastBill)}" placeholder="mis. BIL-000000517"></label>
+   <p class="note">${lastBill ? 'Terisi otomatis dari sesi sebelumnya. Hanya bill yang lebih baru (penerimaan kemarin) yang diambil.' : 'Pertama kali: isi nomor bill terakhir yang SUDAH masuk sebelum kemarin. Kalau dikosongkan, aplikasi memakai kolom tanggal di bawah (tanggal PO, kurang tepat).'}</p>
+   <label class="f">Tanggal (cadangan)<input id="m_tv" type="date" value="${prevDay(S.sesiId)}"></label>` : ''}
+   ${kind !== 'mut' ? `<label class="f">Isi lokasi yang dipakai (mis. WH-G)<input id="m_lv" value="${esc(ls.get('lok', 'WH-G'))}"></label><p class="note">Kalau file sudah khusus WH-G, pilih "(tidak ada)" di kolom lokasi.</p>` : ''}
    <div class="row"><button id="mok">Simpan ke sesi</button><button class="alt" id="mx">Batal</button></div><p class="note" id="mm"></p>`, b => {
     b.querySelector('#mx').onclick = closeDlg;
     b.querySelector('#mok').onclick = async () => {
       const g = id => b.querySelector('#' + id)?.value;
-      const out = new Map(), unk = new Set();
+      const out = new Map(), unk = new Set(); let skipT = 0, maxBill = 0, maxBillTxt = '';
       for (const r of aoa.slice(hi + 1)) {
         const sku = String(r[+g('m_sku')] ?? '').trim().toUpperCase(); if (!sku || /^sku$/i.test(sku)) continue;
-        if (kind === 'snap') { if (g('m_lok') !== '' && g('m_lok') !== undefined && String(r[+g('m_lok')] ?? '').trim().toUpperCase() !== g('m_lv').trim().toUpperCase()) continue; out.set(sku, (out.get(sku) || 0) + num(r[+g('m_qty')])); }
-        else { const o = out.get(sku) || { masuk: 0, keluar: 0 }; o.masuk += Math.abs(num(r[+g('m_in')])); o.keluar += Math.abs(num(r[+g('m_out')])); out.set(sku, o); }
+        if (kind !== 'mut' && g('m_lok') && String(r[+g('m_lok')] ?? '').trim().toUpperCase() !== g('m_lv').trim().toUpperCase()) continue;
+        if (kind === 'po') {
+          const bill = g('m_bill') ? String(r[+g('m_bill')] ?? '').trim() : '', bn = billNo(bill);
+          if (g('m_bill') && !bill) continue;                       /* belum diterima */
+          if (bn > maxBill) maxBill = bn, maxBillTxt = bill;
+          if (g('m_bill') && billNo(g('m_bv'))) { if (bn <= billNo(g('m_bv'))) { skipT++; continue; } }
+          else if (g('m_tgl') && dkey(r[+g('m_tgl')]) !== g('m_tv')) { skipT++; continue; }
+        }
+        if (kind === 'mut') { const o = out.get(sku) || { masuk: 0, keluar: 0, akhir: g('m_akh') ? 0 : null }; o.masuk += Math.abs(num(r[+g('m_in')])); o.keluar += Math.abs(num(r[+g('m_out')])); if (g('m_akh')) o.akhir += num(r[+g('m_akh')]); out.set(sku, o); }
+        else out.set(sku, (out.get(sku) || 0) + num(r[+g('m_qty')]));
         if (!S.P.has(sku)) unk.add(sku);
       }
-      if (!out.size) { b.querySelector('#mm').textContent = 'Tidak ada baris terbaca. Cek pilihan kolom/lokasi.'; return; }
+      if (!out.size && kind !== 'po') { b.querySelector('#mm').textContent = 'Tidak ada baris terbaca. Cek pilihan kolom/lokasi.'; return; }
       b.querySelector('#mok').disabled = true; b.querySelector('#mm').textContent = 'Menyimpan…';
       try {
-        const t = kind === 'snap' ? 'dc_snapshot' : 'dc_mutasi';
-        await api.del(t, { sesi_id: S.sesiId });
-        await api.upsert(t, [...out].map(([sku, v]) => kind === 'snap' ? { sesi_id: S.sesiId, sku, qty_jubelio: Math.round(v) } : { sesi_id: S.sesiId, sku, masuk: Math.round(v.masuk), keluar: Math.round(v.keluar) }));
-        if (kind === 'snap') ls.set('lok', g('m_lv'));
+        if (kind === 'snap') {
+          await api.del('dc_snapshot', { sesi_id: S.sesiId });
+          await api.upsert('dc_snapshot', [...out].map(([sku, v]) => ({ sesi_id: S.sesiId, sku, qty_jubelio: Math.round(v) })));
+        } else if (kind === 'mut') {
+          await api.del('dc_mutasi', { sesi_id: S.sesiId });
+          const keep = new Map([...S.mut].filter(([, m]) => m.po_terima !== null && m.po_terima !== undefined).map(([k, m]) => [k, m.po_terima]));
+          const all = new Set([...out.keys(), ...keep.keys()]);
+          const ak = [...out.values()].some(o => o.akhir !== null);
+          await api.upsert('dc_mutasi', [...all].map(sku => ({ sesi_id: S.sesiId, sku, masuk: Math.round(out.get(sku)?.masuk || 0), keluar: Math.round(out.get(sku)?.keluar || 0), ...(ak ? { akhir: Math.round(out.get(sku)?.akhir || 0) } : {}), ...(keep.size ? { po_terima: keep.get(sku) || 0 } : {}) })));
+        } else {
+          const all = new Set([...out.keys(), ...S.mut.keys()]);
+          await api.upsert('dc_mutasi', [...all].map(sku => ({ sesi_id: S.sesiId, sku, masuk: S.mut.get(sku)?.masuk || 0, keluar: S.mut.get(sku)?.keluar || 0, ...(S.adaAkhir ? { akhir: S.mut.get(sku)?.akhir ?? 0 } : {}), po_terima: Math.round(out.get(sku) || 0) })));
+          if (maxBillTxt) await api.upsert('dc_sesi', [{ ...S.sesi, bill_max: maxBillTxt }]);
+        }
+        if (kind !== 'mut') ls.set('lok', g('m_lv'));
         closeDlg(); await loadSesi(); render();
-        toast(`${fmt(out.size)} SKU tersimpan${unk.size ? `, ${unk.size} SKU tidak ada di master` : ''}.`);
-      } catch (e) { b.querySelector('#mm').textContent = 'Gagal: ' + e.message; b.querySelector('#mok').disabled = false; }
+        toast(`${fmt(out.size)} SKU tersimpan${skipT ? `, ${fmt(skipT)} baris lama dilewati` : ''}${unk.size ? `, ${unk.size} SKU tidak ada di master` : ''}.`);
+      } catch (e) {
+        const msg = /po_terima|akhir|bill_max/i.test(e.message || '') ? 'Kolom baru belum ada di database. Jalankan update_v3.sql di Supabase dulu.' : e.message;
+        b.querySelector('#mm').textContent = 'Gagal: ' + msg; b.querySelector('#mok').disabled = false;
+      }
     };
   });
 }
@@ -603,7 +650,7 @@ function viewSelisih() {
     <div class="kpi good"><div class="l">Cocok (≤ ${tol} pcs)</div><div class="v">${dihitung.length ? Math.round(cocok / dihitung.length * 1000) / 10 : 0}%</div></div>
     <div class="kpi ${net ? 'bad' : ''}"><div class="l">Selisih bersih vs Jubelio</div><div class="v">${sgn(net)}</div></div>
     <div class="kpi"><div class="l">Total |selisih|</div><div class="v">${fmt(abs)}</div></div></div>
-   ${S.snap.size ? '' : '<p class="err">Snapshot Jubelio belum diupload, kolom Jubelio masih kosong.</p>'}
+   ${S.jubSrc ? '' : '<p class="err">Data stok Jubelio belum diupload (file Pergerakan Barang), kolom Jubelio masih kosong.</p>'}
    <div class="grid3"><label class="f">Brand<select id="fb">${['Semua', ...BRANDS].map(b => `<option ${S.fBrand === b ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
     <label class="f">Status<select id="fs">${[['selisih', 'Perlu dicek (selisih + hitung ulang)'], ['semua', 'Semua yang dihitung'], ['belum', 'Belum dihitung'], ['ulang', 'Menunggu hitung ulang'], ['ok', 'Disetujui']].map(([k, l]) => `<option value="${k}" ${S.fStatus === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="f">Cari<input id="fq" placeholder="SKU / nama"></label></div>
@@ -657,7 +704,7 @@ function dlgKunci() {
   const all = rows(), d = all.filter(r => r.fisik !== null), ul = all.filter(r => r.minta).length, open = all.filter(r => r.st === 'selisih').length;
   openDlg(`<h3>Kunci hasil ${tglID(S.sesiId)}?</h3>
    <ul><li><b>${fmt(d.length)}</b> SKU dihitung, hasil fisiknya jadi SOH awal hitungan berikutnya.</li><li>${fmt(all.length - d.length)} SKU belum dihitung (SOH awalnya tetap yang lama).</li>
-   ${ul ? `<li class="err">${ul} SKU masih menunggu hitung ulang.</li>` : ''}${open ? `<li class="err">${open} SKU selisih belum disetujui.</li>` : ''}${S.snap.size ? '' : '<li class="err">Snapshot Jubelio belum diupload.</li>'}</ul>
+   ${ul ? `<li class="err">${ul} SKU masih menunggu hitung ulang.</li>` : ''}${open ? `<li class="err">${open} SKU selisih belum disetujui.</li>` : ''}${S.jubSrc ? '' : '<li class="err">Data stok Jubelio belum diupload.</li>'}</ul>
    <p class="note">Setelah dikunci, hitungan tidak bisa diubah. Daftar adjustment bisa didownload di menu Selisih.</p>
    <div class="row"><button class="mag" id="ky">Ya, kunci</button><button class="alt" id="kx">Batal</button></div>`, b => {
     b.querySelector('#kx').onclick = closeDlg;
@@ -701,11 +748,11 @@ async function simpleBook(title, sub, cols, data, name, extra) {
 }
 const NF = '#,##0;-#,##0;0', SF = '+#,##0;-#,##0;0';
 async function exportHasil(all) {
-  const cols = [['SKU', 20], ['Nama Barang', 50], ['Brand', 11], ['SOH Awal', 10, NF], ['Masuk', 9, NF], ['Keluar', 9, NF], ['Seharusnya', 11, NF], ['Stok Jubelio', 11, NF], ['Stok Fisik', 10, NF], ['Selisih vs Jubelio', 12, SF], ['Selisih vs Seharusnya', 13, SF], ['Status', 14], ['Penyebab', 30], ['Catatan', 30], ['Ronde', 7]];
-  const data = all.map(r => ({ SKU: r.p.sku, 'Nama Barang': r.p.nama, Brand: r.p.brand, 'SOH Awal': r.awal, Masuk: r.masuk, Keluar: r.keluar, Seharusnya: r.harus, 'Stok Jubelio': r.jub, 'Stok Fisik': r.fisik, 'Selisih vs Jubelio': r.sj, 'Selisih vs Seharusnya': r.sh, Status: ST[r.st][0], Penyebab: r.rv?.penyebab || '', Catatan: r.rv?.catatan || '', Ronde: r.ronde || null }));
+  const cols = [['SKU', 20], ['Nama Barang', 50], ['Brand', 11], ['SOH Awal', 10, NF], ['Masuk', 9, NF], ['PO diterima', 10, NF], ['Retur / lain', 10, NF], ['Keluar', 9, NF], ['Seharusnya', 11, NF], ['Stok Jubelio', 11, NF], ['Stok Fisik', 10, NF], ['Selisih vs Jubelio', 12, SF], ['Selisih vs Seharusnya', 13, SF], ['Status', 14], ['Penyebab', 30], ['Catatan', 30], ['Ronde', 7]];
+  const data = all.map(r => ({ SKU: r.p.sku, 'Nama Barang': r.p.nama, Brand: r.p.brand, 'SOH Awal': r.awal, Masuk: r.masuk, 'PO diterima': r.po, 'Retur / lain': r.retur, Keluar: r.keluar, Seharusnya: r.harus, 'Stok Jubelio': r.jub, 'Stok Fisik': r.fisik, 'Selisih vs Jubelio': r.sj, 'Selisih vs Seharusnya': r.sh, Status: ST[r.st][0], Penyebab: r.rv?.penyebab || '', Catatan: r.rv?.catatan || '', Ronde: r.ronde || null }));
   await simpleBook('Hasil Daily Counting', `Sesi ${tglID(S.sesiId)} · cutoff ${S.sesi?.jam_cutoff || '-'} · gudang ${ls.get('lok', 'WH-G')} · toleransi ${S.sesi?.toleransi ?? 2} pcs`, cols, data, `Daily_Counting_${S.sesiId}.xlsx`, (wb, ws) => {
     const sel = data.length + 4;
-    ws.eachRow((row, n) => { if (n < 5) return; const st = row.getCell(12).value; const col = st === 'Cocok' || st === 'Disetujui' ? 'E2EFDA' : st === 'Selisih' ? 'FFF2CC' : st === 'Hitung ulang' ? 'F8CBAD' : null; if (col) row.getCell(12).fill = XFILL(col); });
+    ws.eachRow((row, n) => { if (n < 5) return; const st = row.getCell(14).value; const col = st === 'Cocok' || st === 'Disetujui' ? 'E2EFDA' : st === 'Selisih' ? 'FFF2CC' : st === 'Hitung ulang' ? 'F8CBAD' : null; if (col) row.getCell(14).fill = XFILL(col); });
     const s2 = wb.addWorksheet('Ringkasan per brand'); s2.columns = [{ width: 14 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 14 }, { width: 14 }];
     s2.addRow(['Brand', 'SKU aktif', 'Dihitung', 'Cocok', 'Selisih bersih', 'Total |selisih|']).eachCell(c => { c.font = { name: 'Arial', bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = XFILL('1F3864'); });
     const tol = S.sesi?.toleransi ?? 2;
@@ -732,7 +779,7 @@ async function exportKantor(all) {
   ws.getCell('A2').value = `Periode ${tglID(prev)} - ${tglID(d)} (Daily Counting ${tglID(d)}, cutoff ${S.sesi?.jam_cutoff || '-'}, gudang ${lok})`; ws.getCell('A2').font = { ...A, bold: true };
   const head = [
     ['No', ''], ['Item Name / Description', ''], ['Type / Product Name', ''], ['SKU', ''], ['SOH AWAL', tglID(prev)], ['TOTAL OUTBOUND [SALES]', tglID(prev)], ['TOTAL OUTBOUND', ''], ['TOTAL OUTBOUND [AFFILIATE]', ''],
-    ['INBOUND [PO] + RETUR', 'Jubelio ' + tglID(prev)], ['INBOUND [PO]', 'manual'], ['Keperluan foto/video/konten/dipinjam/promosi', 'OUT'], ['RETURN [GRN]', 'IN [MP]'], ['', 'OUT BIG C'], ['SOH AKHIR', tglID(d)], ['STOK FISIK', tglID(d)], ['Selisih STOK FISIK', 'vs SOH AKHIR'], ['Note', ''], ['No Po/SJ', 'Jubelio']];
+    ['INBOUND [PO] Jubelio', 'Qty diterima ' + tglID(prev)], ['INBOUND [PO]', 'manual (PO asli/SJ)'], ['Keperluan foto/video/konten/dipinjam/promosi', 'OUT'], ['RETURN [GRN]', 'IN [MP]'], ['', 'OUT BIG C'], ['SOH AKHIR', tglID(d)], ['STOK FISIK', tglID(d)], ['Selisih STOK FISIK', 'vs SOH AKHIR'], ['Note', ''], ['No Po/SJ', 'Jubelio']];
   const colr = ['C9DAF8', 'C9DAF8', 'C9DAF8', 'C9DAF8', 'D9D9D9', '93C47D', '93C47D', '93C47D', 'B4A7D6', 'B4A7D6', 'A2D9E8', 'C9DAF8', 'E6A0A0', '00FFFF', '92D050', 'C9DAF8', 'C9DAF8', 'C9DAF8'];
   head.forEach(([h1, h2], i) => {
     const c1 = ws.getRow(5).getCell(i + 1), c2 = ws.getRow(6).getCell(i + 1);
@@ -748,8 +795,8 @@ async function exportKantor(all) {
     const n = r0 + i, row = ws.getRow(n);
     const awal = r.awal !== null ? r.awal : (r.jub !== null ? r.jub - r.masuk + r.keluar : 0);
     const akhir = awal + r.masuk - r.keluar;
-    const note = [r.awal === null ? 'SOH awal dari stok Jubelio (belum ada hitungan sebelumnya)' : '', r.jub !== null ? `Stok Jubelio ${fmt(r.jub)}${r.sj ? ` (selisih ${sgn(r.sj)})` : ''}` : '', r.fisik === null ? 'Belum dihitung' : '', r.ronde > 1 ? `Hitung ulang ke-${r.ronde - 1}` : '', r.rv?.penyebab || '', r.rv?.catatan || ''].filter(Boolean).join('; ');
-    const v = [i + 1, r.p.nama, r.p.brand, r.p.sku, awal, r.keluar, 0, 0, r.masuk, 0, 0, 0, 0,
+    const note = [!S.adaPO && r.masuk ? 'Barang masuk belum dipisah PO/retur (file Barang Masuk PO belum diupload)' : '', S.adaPO && r.retur < 0 ? 'Cek: qty PO diterima lebih besar dari barang masuk Jubelio' : '', r.awal === null ? 'SOH awal dari stok Jubelio (belum ada hitungan sebelumnya)' : '', r.jub !== null ? `Stok Jubelio ${fmt(r.jub)}${r.sj ? ` (selisih ${sgn(r.sj)})` : ''}` : '', r.fisik === null ? 'Belum dihitung' : '', r.ronde > 1 ? `Hitung ulang ke-${r.ronde - 1}` : '', r.rv?.penyebab || '', r.rv?.catatan || ''].filter(Boolean).join('; ');
+    const v = [i + 1, r.p.nama, r.p.brand, r.p.sku, awal, r.keluar, 0, 0, r.po, 0, 0, r.retur, 0,
       { formula: `IFERROR((E${n}+I${n}+J${n}+L${n})-(F${n}+G${n}+H${n}+K${n}+M${n}),"")`, result: akhir },
       r.fisik, { formula: `IF(O${n}="","",O${n}-N${n})`, result: r.fisik === null ? '' : r.fisik - akhir }, note, null];
     v.forEach((x, j) => { const c = row.getCell(j + 1); c.value = x; c.font = A; c.border = XBOX; if (j >= 4 && j <= 14) c.numFmt = '#,##0;-#,##0;"-"'; if (j === 15) c.numFmt = SF; });
